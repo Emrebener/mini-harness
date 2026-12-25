@@ -6,11 +6,12 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from mini_harness.processes import stop_group
+from mini_harness.processes import stop_session
 from mini_harness.tools import MAX_RESULT, Tool
 
 COMMAND_TIMEOUT = 120  # seconds
 MAX_MATCHES = 200
+MAX_FILE = 10_000_000  # bytes; a search would load the disk image next to the code into memory
 READ_LIMIT = MAX_RESULT - 100  # leaves room for the note at the end
 SKIPPED_FOLDERS = {"node_modules", "__pycache__"}  # and everything that starts with a dot
 
@@ -31,6 +32,8 @@ class Workspace:
 
     def read_file(self, path: str, start_line: int = 1) -> str:
         lines = read(self.inside(path)).splitlines(keepends=True)
+        if not 1 <= start_line <= max(len(lines), 1):
+            raise ValueError(f"{path} has {len(lines)} lines")
         size = 0
         for number, line in enumerate(lines[start_line - 1 :], start_line):
             size += len(line)
@@ -55,17 +58,20 @@ class Workspace:
         return f"Edited {path}"
 
     def search(self, pattern: str = "", path: str = ".") -> str:
+        start = self.inside(path)
+        if not start.exists():
+            raise FileNotFoundError(f"No such file or folder: {path}")
         expression = re.compile(pattern)
         found = []
-        for file in self.files(self.inside(path)):
+        for file in self.files(start):
             name = file.relative_to(self.folder)
             if not pattern:
                 found.append(str(name))
                 continue
             try:
                 lines = read(file).splitlines()
-            except (UnicodeDecodeError, OSError):
-                continue  # not a text file
+            except (ValueError, OSError):
+                continue  # too large, or not UTF-8, so most likely not a text file
             found += [
                 f"{name}:{n}: {line}" for n, line in enumerate(lines, 1) if expression.search(line)
             ]
@@ -82,8 +88,12 @@ class Workspace:
             )
             for name in sorted(names):
                 file = Path(folder, name)
-                if name[0] != "." and file.resolve().is_relative_to(self.folder):
+                # is_file() keeps out named pipes, where reading would wait forever.
+                if name[0] != "." and file.is_file() and self.contains(file):
                     yield file
+
+    def contains(self, file: Path) -> bool:
+        return file.resolve().is_relative_to(self.folder)
 
     def run_command(self, command: str) -> str:
         # The output goes to a file and not a pipe. A pipe stays open as long as anything the
@@ -96,14 +106,14 @@ class Workspace:
                 stdin=subprocess.DEVNULL,
                 stdout=output,
                 stderr=subprocess.STDOUT,
-                start_new_session=True,  # its own process group, so all of it can be stopped
+                start_new_session=True,  # so that all of it can be stopped, see stop_session
             )
             try:
                 ending = f"exit code {process.wait(COMMAND_TIMEOUT)}"
             except subprocess.TimeoutExpired:
                 ending = f"stopped after {COMMAND_TIMEOUT} seconds"
             finally:
-                stop_group(process)
+                stop_session(process)
             output.seek(0)
             text = output.read().decode(errors="replace")
         return f"{text}\n[{ending}]"
@@ -128,7 +138,8 @@ class Workspace:
             Tool(
                 name="search",
                 description="Find lines that match a regular expression, as path:line: text. "
-                "Without a pattern, list the files. Hidden files are skipped.",
+                "Without a pattern, list the files. Skips node_modules, __pycache__, files that "
+                "are not UTF-8 or over 10 MB, and hidden files unless `path` names them.",
                 parameters={
                     "type": "object",
                     "properties": {
@@ -171,8 +182,8 @@ class Workspace:
             Tool(
                 name="run_command",
                 description="Run a shell command in the working folder and get its output and "
-                f"exit code. It is stopped after {COMMAND_TIMEOUT} seconds, and so is anything "
-                "it leaves running in the background.",
+                f"exit code. It is stopped after {COMMAND_TIMEOUT} seconds. Anything it started in "
+                "the background is stopped as soon as it ends.",
                 parameters={
                     "type": "object",
                     "properties": {"command": {"type": "string"}},
@@ -183,15 +194,16 @@ class Workspace:
         ]
 
 
-# newline="" keeps Windows line endings as they are. Without it, editing one line would
-# rewrite every line ending in the file.
-
-
 def read(file: Path) -> str:
+    if file.exists() and not file.is_file():
+        raise ValueError(f"{file.name} is not a regular file")
+    if file.stat().st_size > MAX_FILE:
+        raise ValueError(f"{file.name} is larger than {MAX_FILE} bytes")
+    # newline="" keeps Windows line endings. Otherwise editing one line would change them all.
     with file.open(encoding="utf-8", newline="") as stream:
         return stream.read()
 
 
 def write(file: Path, text: str) -> None:
-    with file.open("w", encoding="utf-8", newline="") as stream:
-        stream.write(text)
+    # Encoded first: opening the file empties it, so a failure after that would lose the content.
+    file.write_bytes(text.encode("utf-8"))

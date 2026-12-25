@@ -19,6 +19,8 @@ TOOLS = [
 
 
 def send(**message):
+    if kind == "modern" and "result" in message:
+        message["result"]["resultType"] = "complete"
     print(json.dumps({"jsonrpc": "2.0", **message}), flush=True)
 
 

@@ -1,6 +1,7 @@
-"""A stand-in for OpenRouter that answers from a script and records what it was sent."""
+"""Helpers for the tests, above all a stand-in for OpenRouter that answers from a script."""
 
 import json
+import subprocess
 
 import httpx
 
@@ -27,6 +28,13 @@ def scripted_model(*replies: dict) -> tuple[Model, list[dict]]:
     def answer(request: httpx.Request) -> httpx.Response:
         requests.append(json.loads(request.content))
         usage = {"prompt_tokens": 100, "completion_tokens": 10, "cost": 0.001}
-        return httpx.Response(200, json={"choices": [{"message": next(remaining)}], "usage": usage})
+        body = {"choices": [{"message": next(remaining)}], "usage": usage}
+        return httpx.Response(200, content=json.dumps(body))
 
     return Model("test/model", "key", transport=httpx.MockTransport(answer)), requests
+
+
+def running(pid: int) -> bool:
+    """Whether a process is alive. One that has ended but was not collected yet is not."""
+    listing = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True)
+    return listing.stdout.strip()[:1] not in ("", "Z")

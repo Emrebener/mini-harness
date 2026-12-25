@@ -2,6 +2,8 @@
 
 import argparse
 import os
+import readline  # noqa: F401  not used by name: it gives input() arrow keys and long lines
+import signal
 import sys
 from pathlib import Path
 
@@ -9,7 +11,7 @@ from mini_harness.builtin import Workspace
 from mini_harness.loop import TooManySteps, run
 from mini_harness.mcp import McpError, started_servers
 from mini_harness.model import Model, ModelError
-from mini_harness.terminal import allow_all, ask, visible
+from mini_harness.terminal import allow_all, ask, show, visible
 from mini_harness.tools import Toolbox
 
 DEFAULT_MODEL = "anthropic/claude-haiku-5.5"
@@ -29,7 +31,12 @@ def main() -> None:
     parser.add_argument("--mcp", type=Path, metavar="FILE", help="JSON file with MCP servers")
     args = parser.parse_args()
 
-    # Taken out of the environment, so the commands the model runs don't inherit it.
+    # Closing the terminal should also reach the cleanup of commands and MCP servers.
+    for ending in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(ending, lambda *_: sys.exit(1))
+
+    # Taken out of the environment, so the commands the model runs don't inherit it. That
+    # prevents accidents, not theft: on Linux they can still read /proc/<our pid>/environ.
     api_key = os.environ.pop("OPENROUTER_API_KEY", None)
     if not api_key:
         sys.exit("OPENROUTER_API_KEY is not set. Create a key at https://openrouter.ai/keys")
@@ -46,9 +53,14 @@ def main() -> None:
 
             for prompt in [args.prompt] if args.prompt else typed_prompts():
                 messages.append({"role": "user", "content": prompt})
-                print(visible(run(model, toolbox, messages)))
-    except (ModelError, McpError, TooManySteps) as error:
-        sys.exit(f"Stopped: {error}")
+                try:
+                    print(visible(run(model, toolbox, messages)))
+                except (ModelError, TooManySteps) as error:
+                    if args.prompt:
+                        raise
+                    show(f"Stopped: {error}")  # the conversation is still good, so go on
+    except (ModelError, McpError, TimeoutError, TooManySteps) as error:
+        sys.exit(visible(f"Stopped: {error}"))
     except KeyboardInterrupt:
         sys.exit("\nStopped.")
     finally:

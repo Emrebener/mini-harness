@@ -18,9 +18,11 @@ class Tool:
 
 class Toolbox:
     def __init__(self, tools: list[Tool], approve: Callable[[Tool, dict], bool]):
-        self.tools = {tool.name: tool for tool in tools}
-        if len(self.tools) < len(tools):
-            raise ValueError("two tools have the same name")
+        self.tools: dict[str, Tool] = {}
+        for tool in tools:
+            if tool.name in self.tools:
+                raise ValueError(f"two tools are called {tool.name}")
+            self.tools[tool.name] = tool
         self.approve = approve
 
     def definitions(self) -> list[dict]:
@@ -51,7 +53,7 @@ class Toolbox:
                 return "The user said no to this call. Don't repeat it; ask what they want instead."
             return shorten(tool.function(**values))
         except Exception as error:
-            return f"Error: {type(error).__name__}: {error}"
+            return shorten(f"Error: {type(error).__name__}: {error}")
 
 
 def shorten(text: str) -> str:

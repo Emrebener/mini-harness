@@ -1,3 +1,5 @@
+import os
+
 import httpx
 import pytest
 from fakes import call, scripted_model, text
@@ -46,3 +48,31 @@ def test_reasoning_blocks_are_sent_back_unchanged(tmp_path):
     )
 
     assert requests[1]["messages"][1] == reply
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "message"),
+    [
+        (502, {"message": "bad gateway"}, "HTTP 502"),
+        (200, {"choices": []}, "HTTP 200"),
+        (400, {"error": {"code": 400, "message": "failed", "metadata": {"raw": "why"}}}, "why"),
+        (200, {"choices": [{"message": {"content": None}, "finish_reason": "stop"}]}, "empty"),
+        (200, {"choices": [{"message": {"content": "He"}, "finish_reason": "length"}]}, "cut off"),
+    ],
+)
+def test_a_reply_that_is_no_use_is_an_error(status, body, message):
+    transport = httpx.MockTransport(lambda request: httpx.Response(status, json=body))
+    with pytest.raises(ModelError, match=message):
+        Model("test/model", "key", transport=transport).reply([], [])
+
+
+def test_broken_characters_do_not_end_the_conversation(tmp_path):
+    (tmp_path / os.fsdecode(b"caf\xe9.txt")).write_text("")
+    model, requests = scripted_model(call("search", {}), text("half an emoji: \ud83d"), text("ok"))
+    messages = [{"role": "user", "content": "list the files"}]
+    toolbox = Toolbox(Workspace(tmp_path).tools(), allow_all)
+
+    run(model, toolbox, messages)
+    messages.append({"role": "user", "content": "and now?"})
+    assert run(model, toolbox, messages) == "ok"
+    assert requests[1]["messages"][-1]["content"] == "caf?.txt"
