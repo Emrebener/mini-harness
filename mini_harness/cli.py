@@ -5,9 +5,11 @@ import os
 import sys
 from pathlib import Path
 
-from mini_harness.loop import run
-from mini_harness.model import Model
-from mini_harness.tools import READ_FILE, Toolbox
+from mini_harness.builtin import Workspace
+from mini_harness.loop import TooManySteps, run
+from mini_harness.model import Model, ModelError
+from mini_harness.terminal import allow_all, ask, visible
+from mini_harness.tools import Toolbox
 
 DEFAULT_MODEL = "anthropic/claude-haiku-5.5"
 
@@ -20,35 +22,41 @@ def main() -> None:
     parser = argparse.ArgumentParser(prog="mini-harness", description=__doc__)
     parser.add_argument("prompt", nargs="?", help="what to do; leave it out to chat")
     parser.add_argument("--model", default=DEFAULT_MODEL, help="any OpenRouter model with tools")
+    parser.add_argument(
+        "--yes", action="store_true", help="never ask; only for a folder and machine you can lose"
+    )
     args = parser.parse_args()
 
-    api_key = os.environ.get("OPENROUTER_API_KEY")
+    # Taken out of the environment, so the commands the model runs don't inherit it.
+    api_key = os.environ.pop("OPENROUTER_API_KEY", None)
     if not api_key:
         sys.exit("OPENROUTER_API_KEY is not set. Create a key at https://openrouter.ai/keys")
 
     model = Model(args.model, api_key)
-    toolbox = Toolbox([READ_FILE])
+    toolbox = Toolbox(Workspace(Path.cwd()).tools(), approve=allow_all if args.yes else ask)
     messages = [{"role": "system", "content": SYSTEM.format(folder=Path.cwd())}]
 
-    if args.prompt:
-        messages.append({"role": "user", "content": args.prompt})
-        print(run(model, toolbox, messages))
-    else:
-        chat(model, toolbox, messages)
-    print(
-        f"[{model.requests} requests, {model.prompt_tokens} tokens in, "
-        f"{model.completion_tokens} out, ${model.cost:.4f}]",
-        file=sys.stderr,
-    )
+    try:
+        for prompt in [args.prompt] if args.prompt else typed_prompts():
+            messages.append({"role": "user", "content": prompt})
+            print(visible(run(model, toolbox, messages)))
+    except (ModelError, TooManySteps) as error:
+        sys.exit(f"Stopped: {error}")
+    except KeyboardInterrupt:
+        sys.exit("\nStopped.")
+    finally:
+        print(
+            f"[{model.requests} requests, {model.prompt_tokens} tokens in, "
+            f"{model.completion_tokens} out, ${model.cost:.4f}]",
+            file=sys.stderr,
+        )
 
 
-def chat(model: Model, toolbox: Toolbox, messages: list[dict]) -> None:
+def typed_prompts():
     while True:
         try:
             prompt = input("> ").strip()
-        except (EOFError, KeyboardInterrupt):
-            print()
+        except EOFError:
             return
         if prompt:
-            messages.append({"role": "user", "content": prompt})
-            print(run(model, toolbox, messages))
+            yield prompt

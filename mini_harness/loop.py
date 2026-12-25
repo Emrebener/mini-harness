@@ -1,6 +1,7 @@
 """The agent loop: ask the model, run the tools it asks for, send back the results, repeat."""
 
 from mini_harness.model import Model
+from mini_harness.terminal import show
 from mini_harness.tools import Toolbox
 
 MAX_STEPS = 40
@@ -24,8 +25,12 @@ def run(model: Model, toolbox: Toolbox, messages: list[dict]) -> str:
         if not calls:
             return message.get("content") or ""
 
+        if message.get("content"):
+            show(message["content"])
         for call in calls:
-            result = toolbox.run(call["function"]["name"], call["function"]["arguments"])
+            name, arguments = call["function"]["name"], call["function"]["arguments"]
+            show(f"-> {name} {arguments}")
+            result = toolbox.run(name, arguments)
             messages.append({"role": "tool", "tool_call_id": call["id"], "content": result})
 
     raise TooManySteps(f"no answer after {MAX_STEPS} requests")
