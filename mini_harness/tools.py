@@ -19,6 +19,8 @@ class Tool:
 class Toolbox:
     def __init__(self, tools: list[Tool], approve: Callable[[Tool, dict], bool]):
         self.tools = {tool.name: tool for tool in tools}
+        if len(self.tools) < len(tools):
+            raise ValueError("two tools have the same name")
         self.approve = approve
 
     def definitions(self) -> list[dict]:

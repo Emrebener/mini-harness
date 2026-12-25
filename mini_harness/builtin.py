@@ -2,11 +2,11 @@
 
 import os
 import re
-import signal
 import subprocess
 import tempfile
 from pathlib import Path
 
+from mini_harness.processes import stop_group
 from mini_harness.tools import MAX_RESULT, Tool
 
 COMMAND_TIMEOUT = 120  # seconds
@@ -195,11 +195,3 @@ def read(file: Path) -> str:
 def write(file: Path, text: str) -> None:
     with file.open("w", encoding="utf-8", newline="") as stream:
         stream.write(text)
-
-
-def stop_group(process: subprocess.Popen) -> None:
-    try:
-        os.killpg(process.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass  # everything had already ended
-    process.wait()

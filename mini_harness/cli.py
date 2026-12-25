@@ -7,6 +7,7 @@ from pathlib import Path
 
 from mini_harness.builtin import Workspace
 from mini_harness.loop import TooManySteps, run
+from mini_harness.mcp import McpError, started_servers
 from mini_harness.model import Model, ModelError
 from mini_harness.terminal import allow_all, ask, visible
 from mini_harness.tools import Toolbox
@@ -25,6 +26,7 @@ def main() -> None:
     parser.add_argument(
         "--yes", action="store_true", help="never ask; only for a folder and machine you can lose"
     )
+    parser.add_argument("--mcp", type=Path, metavar="FILE", help="JSON file with MCP servers")
     args = parser.parse_args()
 
     # Taken out of the environment, so the commands the model runs don't inherit it.
@@ -33,14 +35,19 @@ def main() -> None:
         sys.exit("OPENROUTER_API_KEY is not set. Create a key at https://openrouter.ai/keys")
 
     model = Model(args.model, api_key)
-    toolbox = Toolbox(Workspace(Path.cwd()).tools(), approve=allow_all if args.yes else ask)
     messages = [{"role": "system", "content": SYSTEM.format(folder=Path.cwd())}]
 
     try:
-        for prompt in [args.prompt] if args.prompt else typed_prompts():
-            messages.append({"role": "user", "content": prompt})
-            print(visible(run(model, toolbox, messages)))
-    except (ModelError, TooManySteps) as error:
+        with started_servers(args.mcp) as servers:
+            tools = Workspace(Path.cwd()).tools()
+            for server in servers:
+                tools += server.tools()
+            toolbox = Toolbox(tools, approve=allow_all if args.yes else ask)
+
+            for prompt in [args.prompt] if args.prompt else typed_prompts():
+                messages.append({"role": "user", "content": prompt})
+                print(visible(run(model, toolbox, messages)))
+    except (ModelError, McpError, TooManySteps) as error:
         sys.exit(f"Stopped: {error}")
     except KeyboardInterrupt:
         sys.exit("\nStopped.")
