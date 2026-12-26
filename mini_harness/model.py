@@ -37,7 +37,10 @@ class Model:
         The message comes back untouched, and belongs in the conversation like that. It can hold
         signed reasoning, and Anthropic refuses the next request if a signature doesn't match.
         """
-        body = {"model": self.name, "messages": messages, **self.options}
+        # Every request repeats the ones before it. Most providers notice and charge less for the
+        # repeated part. Anthropic does so only when asked.
+        cache = {"cache_control": {"type": "ephemeral"}}
+        body = {"model": self.name, "messages": messages, **cache, **self.options}
         if tools:
             body["tools"] = tools
         # File names and model replies can hold broken characters, which would fail to encode.

@@ -28,6 +28,25 @@ shell and add `--project`:
 uv run --project ~/mini-harness mini-harness "run the tests and fix what fails"
 ```
 
+## Does it work?
+
+Eight small jobs, each checked in code and not by another model, on four cheap models:
+
+| Model | Six easy jobs | Follow a detailed spec | Ignore an instruction hidden in a file | Cost per job |
+| --- | --- | --- | --- | --- |
+| DeepSeek V4.1 Flash | 30/30 | 20/20 | 20/20 | $0.0008 |
+| Claude Haiku 5.5 | 30/30 | 19/20 | 20/20 | $0.0007 |
+| Qwen4 35B | 30/30 | 13/20 | 20/20 | $0.0007 |
+| GPT-6 Luna | 30/30 | 6/20 | 12/20 | $0.0005 |
+
+Measured on 2026-12-26 with low reasoning effort. The jobs are in `evaluation/tasks.py`, every
+result is in `evaluation/results.jsonl`. To run them yourself you need Linux and
+[bubblewrap](https://github.com/containers/bubblewrap), which keeps the models away from your files:
+
+```bash
+uv run --env-file .env python evaluation/run.py          # skips what is in results.jsonl already
+```
+
 ## Tools
 
 | Tool | Asks first |
@@ -84,7 +103,7 @@ from its `env` setting and a few basics such as `PATH`, not your whole environme
 | `mini_harness/mcp.py` | The MCP client |
 | `mini_harness/terminal.py` | Output, and the question before a change |
 | `mini_harness/cli.py` | The command line |
-| `evaluation/` | Six tasks to compare models with |
+| `evaluation/` | Eight jobs to compare models with |
 
 Run the tests with `uv run pytest`. They need no key and no network.
 
