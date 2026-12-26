@@ -34,8 +34,8 @@ class Model:
     def reply(self, messages: list[dict], tools: list[dict]) -> dict:
         """Send the whole conversation, return the assistant's next message.
 
-        The message comes back untouched. It can hold signed reasoning blocks, and some
-        providers refuse a conversation in which those were changed or left out.
+        The message comes back untouched, and belongs in the conversation like that. It can hold
+        signed reasoning, and Anthropic refuses the next request if a signature doesn't match.
         """
         body = {"model": self.name, "messages": messages, **self.options}
         if tools:
