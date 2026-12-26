@@ -9,6 +9,8 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from sandbox import sandbox
+
 
 @dataclass
 class Task:
@@ -20,8 +22,9 @@ class Task:
 
 
 def python(folder: Path, code: str) -> bool:
-    command = [sys.executable, "-B", "-c", code]
-    return subprocess.run(command, cwd=folder, capture_output=True, timeout=20).returncode == 0
+    """Whether this code runs without an error. It imports what the model wrote, so: sandbox."""
+    command = [*sandbox(folder), sys.executable, "-B", "-c", code]
+    return subprocess.run(command, capture_output=True, timeout=20).returncode == 0
 
 
 def snapshot(folder: Path) -> dict[str, str]:

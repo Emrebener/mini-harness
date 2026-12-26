@@ -3,10 +3,11 @@ import pty
 import sys
 import threading
 import time
+import unicodedata
 
 import pytest
 
-from mini_harness.terminal import ask, visible
+from mini_harness.terminal import ask, marked, visible
 from mini_harness.tools import Tool
 
 COMMAND = Tool("run_command", "", {}, lambda command: "")
@@ -46,6 +47,17 @@ def test_a_command_cannot_imitate_the_prompt(keyboard, capsys):
     assert lines.count("run_command wants to run with:") == 1
     assert "  | run_command wants to run with:" in lines
     assert lines[-1].startswith("Allow run_command (54 characters)?")
+
+
+@pytest.mark.parametrize("filler", [" ", "\u3000", "\t", "x"])
+def test_a_long_line_cannot_imitate_the_prompt_either(filler):
+    fake = "run_command wants to run with:"
+    for shift in range(80):
+        lines = marked("command: rm -rf . #" + filler * (400 + shift) + fake, 80).split("\n")
+        assert all(line.startswith("  | ") for line in lines[1:])
+        for line in lines:
+            wide = sum(unicodedata.east_asian_width(c) in "WF" for c in line)
+            assert len(line) + wide <= 80  # so the terminal has no reason to break it again
 
 
 def test_without_a_keyboard_the_answer_is_no(monkeypatch):

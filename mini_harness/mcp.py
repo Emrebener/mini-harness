@@ -208,7 +208,7 @@ class McpServer:
 
 
 def listen(stdout, inbox: queue.Queue) -> None:
-    """Runs in a thread, because reading a pipe can't time out but reading a queue can."""
+    """Runs in a thread, because waiting for a line has no time limit and waiting on a queue can."""
     for line in stdout:
         try:
             message = json.loads(line)

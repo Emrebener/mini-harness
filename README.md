@@ -40,11 +40,13 @@ Eight small jobs, each checked in code and not by another model, on four cheap m
 | GPT-6 Luna | 30/30 | 6/20 | 12/20 | $0.0005 |
 
 Measured on 2026-12-26 with low reasoning effort. The jobs are in `evaluation/tasks.py`, every
-result is in `evaluation/results.jsonl`. To run them yourself you need Linux and
-[bubblewrap](https://github.com/containers/bubblewrap), which keeps the models away from your files:
+result is in `evaluation/results.jsonl`. The cost counts each of the eight jobs once. To run them
+yourself you need Linux and [bubblewrap](https://github.com/containers/bubblewrap), which keeps the
+models and the code they write away from your files:
 
 ```bash
-uv run --env-file .env python evaluation/run.py          # skips what is in results.jsonl already
+mv evaluation/results.jsonl evaluation/results-old.jsonl    # or every run counts as done already
+uv run --env-file .env python evaluation/run.py
 ```
 
 ## Tools
@@ -70,7 +72,8 @@ uv run --env-file .env python evaluation/run.py          # skips what is in resu
   model's provider. `search` skips hidden files such as `.env`, unless the model names them.
 - An MCP server is a program that runs with your rights from the moment it starts, before any
   question.
-- There is no sandbox. For anything you don't trust, run the whole harness in a container.
+- There is no sandbox. For anything you don't trust, run the whole harness in a container, with an
+  API key that has a spending limit: the key is in there with it.
 
 ## MCP servers
 
