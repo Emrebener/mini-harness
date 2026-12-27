@@ -6,7 +6,7 @@ import pytest
 from fakes import running
 
 from mini_harness import mcp
-from mini_harness.mcp import McpError, McpServer, started_servers
+from mini_harness.mcp import LocalServer, McpError, RemoteServer, started_servers
 from mini_harness.terminal import allow_all
 from mini_harness.tools import Toolbox
 
@@ -16,7 +16,7 @@ FAKE = str(Path(__file__).with_name("fake_mcp_server.py"))
 @pytest.fixture(params=["modern", "old", "silent"])
 def server(request, monkeypatch):
     monkeypatch.setattr(mcp, "PROBE_TIMEOUT", 0.5)
-    server = McpServer("fake", sys.executable, [FAKE, request.param], {})
+    server = LocalServer("fake", sys.executable, [FAKE, request.param], {})
     assert server.modern == (request.param == "modern")
     yield server
     server.stop()
@@ -38,7 +38,7 @@ def test_model_sees_only_what_it_needs(server):
 
 def test_server_does_not_get_the_whole_environment(monkeypatch):
     monkeypatch.setenv("GITHUB_TOKEN", "secret")
-    server = McpServer("fake", sys.executable, [FAKE, "modern"], {"FOR_IT": "yes"})
+    server = LocalServer("fake", sys.executable, [FAKE, "modern"], {"FOR_IT": "yes"})
     environment = server.call("environment", {})
     server.stop()
     assert "secret" not in environment
@@ -74,7 +74,7 @@ for line in sys.stdin:
 
 @pytest.fixture
 def scripted():
-    server = McpServer("scripted", sys.executable, ["-c", SCRIPT], {})
+    server = LocalServer("scripted", sys.executable, ["-c", SCRIPT], {})
     yield server
     server.stop()
 
@@ -112,7 +112,7 @@ else:
     print({answer!r}, flush=True)
 sys.stdin.read()
 """
-    server = McpServer("odd", sys.executable, ["-c", code], {})
+    server = LocalServer("odd", sys.executable, ["-c", code], {})
     server.stop()
     assert not server.modern
 
@@ -126,16 +126,14 @@ def test_nothing_is_left_when_a_server_ignores_the_end(tmp_path):
         f"signal.signal(15, signal.SIG_IGN); open({str(pids)!r}, 'a').write(f'{{os.getpid()}} '); import json",
         1,
     )
-    server = McpServer("stubborn", sys.executable, ["-c", code + "\ntime.sleep(60)"], {})
+    server = LocalServer("stubborn", sys.executable, ["-c", code + "\ntime.sleep(60)"], {})
     server.stop()
     assert pids.read_text().split()
     for pid in pids.read_text().split():
         assert not running(int(pid))
 
 
-@pytest.mark.parametrize(
-    "settings", [{"type": "http", "url": "https://example.com"}, {"command": "not-installed-xyz"}]
-)
+@pytest.mark.parametrize("settings", [{"args": ["no command"]}, {"command": "not-installed-xyz"}])
 def test_a_server_that_cannot_be_started_is_named(tmp_path, settings):
     config = tmp_path / "mcp.json"
     config.write_text(json.dumps({"mcpServers": {"wrong": settings}}))

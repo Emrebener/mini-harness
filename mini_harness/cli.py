@@ -9,7 +9,7 @@ from pathlib import Path
 
 from mini_harness.builtin import Workspace
 from mini_harness.loop import TooManySteps, run
-from mini_harness.mcp import McpError, started_servers
+from mini_harness.mcp import McpError, McpServer, started_servers
 from mini_harness.model import Model, ModelError
 from mini_harness.terminal import allow_all, ask, show, visible
 from mini_harness.tools import Toolbox
@@ -19,6 +19,15 @@ DEFAULT_MODEL = "anthropic/claude-haiku-5.5"
 SYSTEM = """You are a coding agent working in a terminal, in the folder {folder}.
 Use the tools to look things up and to act. Don't guess what a file contains.
 When you are done, say briefly what you did or found."""
+
+
+def system_prompt(folder: Path, servers: list[McpServer]) -> str:
+    """Servers can say how their tools are meant to be used. The model is who needs to know."""
+    parts = [SYSTEM.format(folder=folder)]
+    for server in servers:
+        if server.instructions:
+            parts.append(f"About the tools of the MCP server {server.name}:\n{server.instructions}")
+    return "\n\n".join(parts)
 
 
 def main() -> None:
@@ -45,7 +54,6 @@ def main() -> None:
     model = Model(
         args.model, api_key, {"reasoning": {"effort": args.effort}} if args.effort else {}
     )
-    messages = [{"role": "system", "content": SYSTEM.format(folder=Path.cwd())}]
 
     try:
         with started_servers(args.mcp) as servers:
@@ -53,6 +61,7 @@ def main() -> None:
             for server in servers:
                 tools += server.tools()
             toolbox = Toolbox(tools, approve=allow_all if args.yes else ask)
+            messages = [{"role": "system", "content": system_prompt(Path.cwd(), servers)}]
 
             for prompt in [args.prompt] if args.prompt else typed_prompts():
                 messages.append({"role": "user", "content": prompt})

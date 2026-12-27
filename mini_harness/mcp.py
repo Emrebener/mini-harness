@@ -1,4 +1,7 @@
-"""An MCP client over stdio: start a server, exchange one JSON object per line, get its tools.
+"""An MCP client: get the tools of a server, and call them.
+
+A local server is a process that reads and writes one JSON object per line. A remote one takes
+each message as an HTTP request. The messages are the same.
 
 MCP exists in two generations. Since the revision of 2026-07-28 a client just sends requests,
 each with the protocol version in it. Before that, a connection had to start with a handshake.
@@ -6,6 +9,7 @@ Servers of both kinds are in use, so this client speaks both.
 """
 
 import atexit
+import base64
 import json
 import os
 import queue
@@ -15,8 +19,10 @@ import subprocess
 import tempfile
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
+
+import httpx
 
 from mini_harness.processes import stop_session
 from mini_harness.tools import Tool
@@ -38,11 +44,13 @@ class McpError(Exception):
 
 
 class McpServer:
-    def __init__(self, name: str, command: str, args: list[str], env: dict[str, str]):
+    """What is said to a server. The two classes below know how it gets there and back."""
+
+    def __init__(self, name: str):
         self.name = name
-        self.command = [command, *args]
-        self.env = {key: os.environ[key] for key in INHERITED if key in os.environ} | env
+        self.instructions = ""  # how to use the tools, written for the model
         self.modern = True
+        self.version = MODERN
         self.last_id = 0
         self.start()
         try:
@@ -63,19 +71,23 @@ class McpServer:
         try:
             found = self.request("server/discover", timeout=PROBE_TIMEOUT)
             if MODERN in found["supportedVersions"]:
+                self.instructions = found.get("instructions") or ""
                 return
         except Exception:
             pass  # anything but a proper answer means an old server
         self.stop()
         self.start()
         self.modern = False
+        self.version = None  # nothing is agreed yet
         self.handshake()
 
     def handshake(self) -> None:
         offer = {"protocolVersion": LEGACY[0], "capabilities": {}, "clientInfo": CLIENT}
-        version = self.request("initialize", offer)["protocolVersion"]
-        if version not in LEGACY:
-            raise McpError(f"{self.name} speaks MCP {version}, which this client doesn't know")
+        result = self.request("initialize", offer)
+        self.version = result["protocolVersion"]
+        if self.version not in LEGACY:
+            raise McpError(f"{self.name} speaks MCP {self.version}, which this client doesn't know")
+        self.instructions = result.get("instructions") or ""
         self.send({"method": "notifications/initialized"})
 
     # Tools
@@ -124,26 +136,18 @@ class McpServer:
                 "io.modelcontextprotocol/clientCapabilities": {},
                 "io.modelcontextprotocol/clientInfo": CLIENT,
             }
-        self.send({"id": id, "method": method, "params": params})
-
+        request = {"id": id, "method": method, "params": params}
         deadline = time.monotonic() + (timeout or REQUEST_TIMEOUT)
-        while True:
-            try:
-                message = self.inbox.get(timeout=max(0, deadline - time.monotonic()))
-            except queue.Empty:
-                if method == "tools/call":
-                    self.send({"method": "notifications/cancelled", "params": {"requestId": id}})
-                raise TimeoutError(f"{self.name} didn't answer {method} in time") from None
-            if message is None:
-                self.inbox.put(None)  # for the next request
-                raise McpError(f"{self.name} has ended. Its last words:\n{self.last_words()}")
-            if "method" in message:
-                self.answer(message)
-            elif message.get("id") == id:
-                if "error" in message:
-                    raise McpError(f"{self.name}, {method}: {message['error'].get('message')}")
-                return message["result"]
-            # Anything else is a late answer to a request that already timed out.
+        with closing(self.exchange(request, deadline)) as messages:
+            for message in messages:
+                if "method" in message:
+                    self.answer(message)
+                elif message.get("id") == id:
+                    if "error" in message:
+                        raise McpError(f"{self.name}, {method}: {message['error'].get('message')}")
+                    return message["result"]
+                # Anything else is a late answer to a request that already timed out.
+        raise McpError(f"{self.name} didn't answer {method}")
 
     def answer(self, message: dict) -> None:
         """Old servers can ask the client something, and wait until they hear back.
@@ -157,6 +161,33 @@ class McpServer:
         else:
             error = {"code": -32601, "message": "Method not found"}
             self.send({"id": message["id"], "error": error})
+
+
+class LocalServer(McpServer):
+    """A server that we start, and talk to over its stdin and stdout."""
+
+    def __init__(self, name: str, command: str, args: list[str], env: dict[str, str]):
+        self.command = [command, *args]
+        self.env = {key: os.environ[key] for key in INHERITED if key in os.environ} | env
+        super().__init__(name)
+
+    def exchange(self, request: dict, deadline: float):
+        """Send a request, then yield whatever the server says until the caller has its answer."""
+        self.send(request)
+        while True:
+            try:
+                message = self.inbox.get(timeout=max(0, deadline - time.monotonic()))
+            except queue.Empty:
+                if request["method"] == "tools/call":
+                    cancelled = {"requestId": request["id"]}
+                    self.send({"method": "notifications/cancelled", "params": cancelled})
+                raise TimeoutError(
+                    f"{self.name} didn't answer {request['method']} in time"
+                ) from None
+            if message is None:
+                self.inbox.put(None)  # for the next request
+                raise McpError(f"{self.name} has ended. Its last words:\n{self.last_words()}")
+            yield message
 
     def send(self, message: dict) -> None:
         try:
@@ -207,14 +238,117 @@ class McpServer:
         return self.stderr.read().decode(errors="replace")[-1000:].strip() or "(nothing)"
 
 
+class RemoteServer(McpServer):
+    """A server that is already running somewhere. Each message is an HTTP request of its own."""
+
+    def __init__(
+        self,
+        name: str,
+        url: str,
+        headers: dict[str, str],
+        transport: httpx.BaseTransport | None = None,
+    ):
+        self.url = url
+        self.headers = headers  # from the configuration, such as a token
+        self.transport = transport
+        super().__init__(name)
+
+    def exchange(self, request: dict, deadline: float):
+        """Send a request, then yield what the response says. Closing it early is a cancellation."""
+        method = request["method"]
+        try:
+            with self.post(request, deadline - time.monotonic()) as response:
+                if method == "initialize":  # some servers also send one with an error
+                    self.session = response.headers.get("Mcp-Session-Id")
+                yield from messages_in(response, deadline)
+                if not response.is_success:  # and there was no JSON-RPC error in it
+                    raise McpError(f"{self.name}: HTTP {response.status_code} for {method}")
+        except httpx.TimeoutException:
+            raise TimeoutError(f"{self.name} didn't answer {method} in time") from None
+        except httpx.HTTPError as error:
+            raise McpError(f"{self.name}: {type(error).__name__}: {error}") from None
+
+    def send(self, message: dict) -> None:
+        """For messages that get no answer. Only the older protocol has any over HTTP."""
+        with self.post(message, REQUEST_TIMEOUT):
+            pass
+
+    def post(self, message: dict, timeout: float):
+        headers = {"Accept": "application/json, text/event-stream"} | self.headers
+        if self.version:
+            headers["MCP-Protocol-Version"] = self.version
+        if self.modern:
+            # The same as in the body, for proxies that don't want to read it.
+            headers["Mcp-Method"] = message["method"]
+            if message["method"] == "tools/call":
+                headers["Mcp-Name"] = header_value(message["params"]["name"])
+        if self.session:
+            headers["Mcp-Session-Id"] = self.session
+        body = {"jsonrpc": "2.0", **message}
+        return self.http.stream("POST", self.url, json=body, headers=headers, timeout=timeout)
+
+    def start(self) -> None:
+        self.session = None  # only older servers have sessions
+        self.http = httpx.Client(transport=self.transport)
+
+    def stop(self) -> None:
+        if self.session:
+            try:
+                headers = self.headers | {"Mcp-Session-Id": self.session}
+                self.http.delete(self.url, headers=headers, timeout=2)
+            except httpx.HTTPError:
+                pass  # it will forget the session by itself
+        self.http.close()
+
+
+def header_value(text: str) -> str:
+    """A header holds plain ASCII. MCP wraps everything else in Base64."""
+    plain = re.fullmatch(r"[!-~]([ -~]*[!-~])?", text)
+    if plain and not (text.startswith("=?base64?") and text.endswith("?=")):
+        return text
+    return f"=?base64?{base64.b64encode(text.encode()).decode()}?="
+
+
+def messages_in(response: httpx.Response, deadline: float):
+    """The server decides how to answer: with one JSON object, or with a stream of events."""
+    if not response.headers.get("Content-Type", "").startswith("text/event-stream"):
+        if message := parsed(response.read()):
+            yield message
+        return
+    data = []
+    for line in lines(response, deadline):
+        if line.startswith(b"data:"):
+            data.append(line[5:])
+        elif not line:  # the end of an event
+            if message := parsed(b"\n".join(data)):
+                yield message
+            data = []
+
+
+def lines(response: httpx.Response, deadline: float):
+    """Like response.iter_lines(), which also breaks at U+2028. JSON may have that in a text."""
+    rest = b""
+    for chunk in response.iter_bytes():
+        if time.monotonic() > deadline:  # httpx only limits the wait for each chunk
+            raise httpx.ReadTimeout("the stream goes on")
+        *complete, rest = (rest + chunk).split(b"\n")
+        for line in complete:
+            yield line.removesuffix(b"\r")
+
+
+def parsed(text: str | bytes) -> dict | None:
+    """None is a stray print() in a local server, or an event without a message in it."""
+    try:
+        message = json.loads(text)
+    except ValueError:
+        return None
+    return message if isinstance(message, dict) else None
+
+
 def listen(stdout, inbox: queue.Queue) -> None:
     """Runs in a thread, because waiting for a line has no time limit and waiting on a queue can."""
     for line in stdout:
-        try:
-            message = json.loads(line)
-        except ValueError:
-            continue  # a stray print() in the server
-        if isinstance(message, dict):
+        if message := parsed(line):
             inbox.put(message)
     inbox.put(None)
 
@@ -231,15 +365,19 @@ def as_text(block: dict) -> str:
 
 @contextmanager
 def started_servers(config: Path | None):
-    """Start every server in a config file, in the "mcpServers" format most clients share."""
+    """Connect to every server in a config file, in the "mcpServers" format most clients share."""
     servers = []
     try:
         if config:
             for name, settings in json.loads(config.read_text())["mcpServers"].items():
                 try:
-                    command, args = settings["command"], settings.get("args", [])
-                    servers.append(McpServer(name, command, args, settings.get("env", {})))
-                except (KeyError, OSError) as error:  # such as a remote server, or a typo
+                    if "url" in settings:
+                        headers = settings.get("headers", {})
+                        servers.append(RemoteServer(name, settings["url"], headers))
+                    else:
+                        command, args = settings["command"], settings.get("args", [])
+                        servers.append(LocalServer(name, command, args, settings.get("env", {})))
+                except (KeyError, OSError, httpx.InvalidURL) as error:  # such as a typo
                     problem = f"{type(error).__name__}: {error}"
                     raise McpError(f"can't start {name}: {problem}") from None
         yield servers

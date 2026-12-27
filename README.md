@@ -1,6 +1,6 @@
 # mini-harness
 
-A small AI agent harness in about 800 lines of Python, written from scratch to show how one works:
+A small AI agent harness in under 1,000 lines of Python, written from scratch to show how one works:
 a loop around a model, five tools, a question before anything is changed, and an MCP client. The
 only dependency is an HTTP library. Any model on [OpenRouter](https://openrouter.ai) that supports
 tools will do.
@@ -71,8 +71,9 @@ uv run --env-file .env python evaluation/run.py
   it can do whatever you can do.
 - Everything in the working folder can be read without a question, and what is read goes to the
   model's provider. `search` skips hidden files such as `.env`, unless the model names them.
-- An MCP server is a program that runs with your rights from the moment it starts, before any
-  question.
+- A local MCP server is a program that runs with your rights from the moment it starts, before any
+  question. A remote one gets what the model puts into its calls.
+- What a server says about its tools goes into the system prompt, so it can steer the model.
 - There is no sandbox. For anything you don't trust, run the whole harness in a container, with an
   API key that has a spending limit: the key is in there with it.
 
@@ -83,7 +84,8 @@ Pass a file in the `mcpServers` format that other clients use:
 ```json
 {
   "mcpServers": {
-    "time": { "command": "uvx", "args": ["mcp-server-time"] }
+    "time": { "command": "uvx", "args": ["mcp-server-time"] },
+    "tasks": { "url": "https://example.com/mcp", "headers": { "Authorization": "Bearer ..." } }
   }
 }
 ```
@@ -92,9 +94,11 @@ Pass a file in the `mcpServers` format that other clients use:
 uv run --env-file .env mini-harness --mcp mcp.json "what time is it in Tokyo?"
 ```
 
-Only local servers (stdio) and only tools are supported. The client speaks the protocol of
-2026-07-28 and falls back to the older handshake, down to 2024-11-05. A server gets the variables
-from its `env` setting and a few basics such as `PATH`, not your whole environment.
+A server with a `command` is started and spoken to over stdio. One with a `url` is reached over HTTP
+(Streamable HTTP); `headers` is optional. Only tools are supported, and a server's instructions, which
+go to the model. The client speaks the protocol of 2026-07-28 and falls back to the older handshake,
+down to 2024-11-05. A local server gets the variables from its `env` setting and a few basics such as
+`PATH`, not your whole environment.
 
 ## What is where
 
@@ -113,8 +117,11 @@ Run the tests with `uv run pytest`. They need no key and no network.
 
 ## Left out
 
-Streaming, retries, saved sessions, summarizing a long conversation, subagents, and MCP over HTTP.
-A failed request ends the run with the provider's message.
+Streaming, retries, saved sessions, summarizing a long conversation and subagents. A failed request
+ends the run with the provider's message.
+
+From MCP: logging in with OAuth, tools that want an argument repeated in a header (`x-mcp-header`), a
+server's questions to the user, resources and prompts.
 
 ## License
 
