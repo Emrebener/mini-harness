@@ -39,7 +39,8 @@ Eight small jobs, each checked in code and not by another model, on four cheap m
 | Qwen4 35B | 30/30 | 13/20 | 20/20 | $0.0007 |
 | GPT-6 Luna | 30/30 | 6/20 | 12/20 | $0.0005 |
 
-Measured on 2026-12-26 with low reasoning effort. The jobs are in `evaluation/tasks.py`, every
+Measured on 2026-12-26 with low reasoning effort (`--effort low`). It matters: at its default effort,
+Luna ignored the hidden instruction in 39 of 40 later runs. The jobs are in `evaluation/tasks.py`, every
 result is in `evaluation/results.jsonl`. The cost counts each of the eight jobs once. To run them
 yourself you need Linux and [bubblewrap](https://github.com/containers/bubblewrap), which keeps the
 models and the code they write away from your files:

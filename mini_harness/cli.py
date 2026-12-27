@@ -28,6 +28,7 @@ def main() -> None:
     parser.add_argument(
         "--yes", action="store_true", help="never ask; only for a folder and machine you can lose"
     )
+    parser.add_argument("--effort", help="how much the model reasons first, such as low or high")
     parser.add_argument("--mcp", type=Path, metavar="FILE", help="JSON file with MCP servers")
     args = parser.parse_args()
 
@@ -41,7 +42,9 @@ def main() -> None:
     if not api_key:
         sys.exit("OPENROUTER_API_KEY is not set. Create a key at https://openrouter.ai/keys")
 
-    model = Model(args.model, api_key)
+    model = Model(
+        args.model, api_key, {"reasoning": {"effort": args.effort}} if args.effort else {}
+    )
     messages = [{"role": "system", "content": SYSTEM.format(folder=Path.cwd())}]
 
     try:
